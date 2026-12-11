@@ -16,6 +16,9 @@ pub mod patterns {
 
 /// Macro that helps you capture failures thrown by inner parsing function calls
 /// 
+/// The error handler accepts either a block (`|pos| { ... }`) or a single
+/// expression (`|pos| error_pos!(...)`).
+/// 
 /// # Example
 /// ```
 /// # use heraclitus_compiler::prelude::*;
@@ -33,7 +36,7 @@ pub mod patterns {
 /// ```
 #[macro_export]
 macro_rules! context {
-    ($body:block, |$pos:ident| $error:block) => {
+    ($body:block, |$pos:ident| $error:expr) => {
         {
             let ctx: SyntaxResult = (|| { $body })();
             if let Err(failure) = ctx {
