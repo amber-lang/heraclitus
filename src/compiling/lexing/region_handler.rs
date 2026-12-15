@@ -14,35 +14,45 @@ pub enum RegionReaction {
 }
 
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub(super) struct OpenRegion {
+    pub region: Region,
+    pub position: (usize, usize),
+    pub start: usize,
+}
+
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct RegionHandler {
-    region_stack: Vec<Region>,
+    region_stack: Vec<OpenRegion>,
     region_map: RegionMap,
 }
 
 impl RegionHandler {
     pub fn new(rules: &Rules) -> Self {
         RegionHandler {
-            region_stack: vec![rules.region_tree.clone()],
+            region_stack: vec![OpenRegion {
+                region: rules.region_tree.clone(),
+                position: (1, 1),
+                start: 0,
+            }],
             region_map: rules.region_tree.clone().generate_region_map(),
         }
     }
 
     #[inline]
     pub fn get_region(&self) -> Option<&Region> {
-        self.region_stack.last()
+        self.region_stack.last().map(|open| &open.region)
     }
 
-    // Error if after code lexing
-    // some region was left unclosed
-    #[inline]
-    pub fn is_region_closed(&self, reader: &Reader) -> Result<(), ((usize, usize), usize, Region)> {
-        if let Some(region) = self.region_stack.last() {
-            if !region.allow_unclosed_region {
-                let pos = reader.get_position();
-                return Err((pos, reader.get_index(), region.clone()));
-            }
-        }
-        Ok(())
+    pub fn into_unclosed_region(mut self) -> Option<OpenRegion> {
+        self.region_stack.pop().filter(|open| !open.region.allow_unclosed_region)
+    }
+
+    fn push_region(&mut self, region: Region, reader: &Reader) {
+        self.region_stack.push(OpenRegion {
+            region,
+            position: reader.get_position(),
+            start: reader.get_index(),
+        });
     }
 
     // Check where we are in code and open / close some region if matched
@@ -71,7 +81,7 @@ impl RegionHandler {
                                 }
                             }
                         }
-                        self.region_stack.push(begin_region);
+                        self.push_region(begin_region, reader);
                         return RegionReaction::Begin(tokenize);
                     }
                 }
@@ -150,7 +160,7 @@ impl RegionHandler {
 mod test {
     use super::Reader;
     use super::{RegionHandler, RegionReaction};
-    use crate::compiling_rules::Region;
+    use crate::compiling_rules::{Region, Rules};
     use crate::reg;
 
     #[test]
@@ -163,10 +173,7 @@ mod test {
             begin: "begin",
             end: "end"
         })];
-        let mut rh = RegionHandler {
-            region_stack: vec![region.clone()],
-            region_map: region.generate_region_map(),
-        };
+        let mut rh = RegionHandler::new(&Rules::new(vec![], vec![], region));
 
         let mut result = vec![];
         let mut is_escaped = false;
@@ -178,7 +185,7 @@ mod test {
             }
 
             if let Some(begin) = rh.match_region_by_begin(&reader) {
-                rh.region_stack.push(begin.clone());
+                rh.push_region(begin.clone(), &reader);
                 result.push((reader.get_index(), begin.begin));
             }
             if let Some(end) = rh.match_region_by_end(&reader) {
@@ -205,10 +212,7 @@ mod test {
             })
         ])];
         let mut reader = Reader::new(&code);
-        let mut rh = RegionHandler {
-            region_stack: vec![region.clone()],
-            region_map: region.generate_region_map(),
-        };
+        let mut rh = RegionHandler::new(&Rules::new(vec![], vec![], region));
         let mut result = vec![];
         let mut is_escaped = false;
         // Simulate matching regions

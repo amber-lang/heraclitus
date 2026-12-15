@@ -316,10 +316,11 @@ impl Lexer {
         }
         self.add_word(&mut lex_state);
         // If some region exists that was not closed
-        if let Err((pos, start, region)) = lex_state.region_handler.is_region_closed(&lex_state.reader) {
+        if let Some(open) = lex_state.region_handler.into_unclosed_region() {
             return Err((
                 LexerErrorType::Unclosed,
-                PositionInfo::at_pos(self.path.as_deref(), pos, start, 0).data(region.name),
+                PositionInfo::at_pos(self.path.as_deref(), open.position, open.start, 0)
+                    .data(open.region.name),
             ));
         }
 
@@ -330,8 +331,38 @@ impl Lexer {
 #[cfg(test)]
 mod test {
     use crate::compiling::ScopingMode;
+    use crate::prelude::Position;
     use crate::compiling_rules::{Region, Rules};
     use crate::reg;
+
+    #[test]
+    fn unclosed_region_points_to_its_opening_delimiter() {
+        let regions = reg![reg!(command as "command literal" => {
+            begin: "$",
+            end: "$"
+        } => [
+            reg!(interp as "interpolation" => {
+                begin: "{",
+                end: "}",
+                tokenize: true
+            })
+        ])];
+        let lexer = super::Lexer::new(Rules::new(vec![], vec![], regions));
+
+        for (code, name, row, col, start) in [
+            ("unsafe $echo\n\necho 123\necho true\n\n", "command literal", 1, 8, 7),
+            ("$echo\n  {name", "interpolation", 2, 3, 8),
+            ("é $echo\n  {name}", "command literal", 1, 3, 2),
+        ] {
+            let (kind, info) = lexer.tokenize(code).unwrap_err();
+            assert!(matches!(kind, super::LexerErrorType::Unclosed));
+            assert_eq!(info.data.as_deref(), Some(name));
+            let Position::Pos(line, column) = info.position else {
+                panic!("expected opening delimiter position");
+            };
+            assert_eq!((line, column, info.start), (row, col, start), "{code:?}");
+        }
+    }
 
     #[test]
     fn test_lexer_base() {
