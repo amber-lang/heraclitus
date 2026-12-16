@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use crate::compiling::Token;
 use crate::compiling::failing::position_info::PositionInfo;
 
@@ -42,6 +43,10 @@ impl DefaultMetadata {
 impl Metadata for DefaultMetadata {
     fn get_token_at(&self, index: usize) -> Option<Token> {
         self.expr.get(index).cloned()
+    }
+
+    fn get_token_cow_at(&self, index: usize) -> Option<Cow<'_, Token>> {
+        self.expr.get(index).map(Cow::Borrowed)
     }
 
     fn set_index(&mut self, index: usize) {
@@ -101,6 +106,15 @@ pub trait Metadata {
     fn get_current_token(&self) -> Option<Token> {
         let index = self.get_index();
         self.get_token_at(index)
+    }
+    /// Borrow token under desired index if supported, falling back to `get_token_at`
+    fn get_token_cow_at(&self, index: usize) -> Option<Cow<'_, Token>> {
+        self.get_token_at(index).map(Cow::Owned)
+    }
+    /// Borrow token under current index if supported, falling back to `get_current_token`
+    fn get_current_token_cow(&self) -> Option<Cow<'_, Token>> {
+        let index = self.get_index();
+        self.get_token_cow_at(index)
     }
     /// Change current index by given offset
     fn offset_index(&mut self, offset: isize) {

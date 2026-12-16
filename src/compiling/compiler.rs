@@ -123,7 +123,7 @@ impl Compiler {
 
     /// Run just lexer
     pub fn tokenize(&self) -> Result<Vec<Token>, LexerError> {
-        self.lexer.tokenize(&self.code.clone())
+        self.lexer.tokenize(&self.code)
     }
 
     /// Parser will display information about the call stack

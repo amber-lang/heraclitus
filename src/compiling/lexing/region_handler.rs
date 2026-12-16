@@ -1,155 +1,214 @@
-use super::reader::ReadMode;
-use super::reader::Reader;
-use crate::compiling_rules::{Region, RegionMap, Rules};
+use std::collections::HashMap;
 
-#[cfg(feature = "serde")]
-use serde::{Serialize, Deserialize};
+use super::reader::Reader;
+use crate::compiling_rules::Region;
 
 #[derive(PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum RegionReaction {
     Begin(bool),
     End(bool),
     Pass,
 }
 
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-pub struct RegionHandler {
-    region_stack: Vec<Region>,
-    region_map: RegionMap,
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledRegion {
+    pub name: String,
+    pub begin: String,
+    pub end: String,
+    end_last_byte: Option<u8>,
+    interp: Vec<usize>,
+    interp_first_bytes: [bool; 256],
+    has_empty_begin_interp: bool,
+    missing_reference: Option<String>,
+    pub tokenize: bool,
+    pub allow_unclosed_region: bool,
+    pub global: bool,
+    pub singleline: bool,
+    pub ignore_escaped: bool,
 }
 
-impl RegionHandler {
-    pub fn new(rules: &Rules) -> Self {
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledRegionTable {
+    regions: Vec<CompiledRegion>,
+}
+
+impl CompiledRegionTable {
+    pub fn new(root: &Region) -> Self {
+        let mut regions = Vec::new();
+        let mut raw_interps = Vec::new();
+        let mut pending_refs = Vec::new();
+        let mut id_to_index = HashMap::new();
+
+        fn flatten(
+            region: &Region,
+            regions: &mut Vec<CompiledRegion>,
+            raw_interps: &mut Vec<Vec<usize>>,
+            pending_refs: &mut Vec<Option<String>>,
+            id_to_index: &mut HashMap<String, usize>,
+        ) -> usize {
+            let idx = regions.len();
+            id_to_index.insert(region.id.clone(), idx);
+            regions.push(CompiledRegion {
+                name: region.name.clone(),
+                begin: region.begin.clone(),
+                end: region.end.clone(),
+                end_last_byte: region.end.as_bytes().last().copied(),
+                interp: Vec::new(),
+                interp_first_bytes: [false; 256],
+                has_empty_begin_interp: false,
+                missing_reference: None,
+                tokenize: region.tokenize,
+                allow_unclosed_region: region.allow_unclosed_region,
+                global: region.global,
+                singleline: region.singleline,
+                ignore_escaped: region.ignore_escaped,
+            });
+            raw_interps.push(Vec::with_capacity(region.interp.len()));
+            pending_refs.push(region.references.clone());
+
+            let mut children = Vec::with_capacity(region.interp.len());
+            for child in &region.interp {
+                let child_idx = flatten(child, regions, raw_interps, pending_refs, id_to_index);
+                children.push(child_idx);
+            }
+            raw_interps[idx] = children;
+            idx
+        }
+
+        flatten(
+            root,
+            &mut regions,
+            &mut raw_interps,
+            &mut pending_refs,
+            &mut id_to_index,
+        );
+
+        // Assign interpolations, resolving references against original child lists
+        for idx in 0..regions.len() {
+            if let Some(ref ref_name) = pending_refs[idx] {
+                if let Some(&target_idx) = id_to_index.get(ref_name) {
+                    regions[idx].interp = raw_interps[target_idx].clone();
+                } else {
+                    regions[idx].interp = raw_interps[idx].clone();
+                    regions[idx].missing_reference = Some(ref_name.clone());
+                }
+            } else {
+                regions[idx].interp = raw_interps[idx].clone();
+            }
+        }
+
+        // Precompute first-byte lookup tables for fast O(1) rejection
+        for idx in 0..regions.len() {
+            let mut first_bytes = [false; 256];
+            let mut has_empty = false;
+            for &child_idx in &regions[idx].interp {
+                if let Some(&first_byte) = regions[child_idx].begin.as_bytes().first() {
+                    first_bytes[first_byte as usize] = true;
+                } else {
+                    has_empty = true;
+                }
+            }
+            regions[idx].interp_first_bytes = first_bytes;
+            regions[idx].has_empty_begin_interp = has_empty;
+        }
+
+        CompiledRegionTable { regions }
+    }
+}
+
+pub struct RegionHandler<'a> {
+    table: &'a CompiledRegionTable,
+    region_stack: Vec<usize>,
+}
+
+impl<'a> RegionHandler<'a> {
+    #[inline]
+    pub fn new(table: &'a CompiledRegionTable) -> Self {
+        let mut region_stack = Vec::with_capacity(8);
+        region_stack.push(0);
         RegionHandler {
-            region_stack: vec![rules.region_tree.clone()],
-            region_map: rules.region_tree.clone().generate_region_map(),
+            table,
+            region_stack,
         }
     }
 
     #[inline]
-    pub fn get_region(&self) -> Option<&Region> {
-        self.region_stack.last()
+    pub fn get_region(&self) -> Option<&'a CompiledRegion> {
+        self.region_stack.last().map(|&idx| &self.table.regions[idx])
     }
 
     // Error if after code lexing
     // some region was left unclosed
     #[inline]
-    pub fn is_region_closed(&self, reader: &Reader) -> Result<(), ((usize, usize), usize, Region)> {
-        if let Some(region) = self.region_stack.last() {
+    pub fn is_region_closed(&self, reader: &Reader) -> Result<(), ((usize, usize), usize, &'a str)> {
+        if let Some(region) = self.get_region() {
             if !region.allow_unclosed_region {
                 let pos = reader.get_position();
-                return Err((pos, reader.get_index(), region.clone()));
+                return Err((pos, reader.get_index(), region.name.as_str()));
             }
         }
         Ok(())
     }
 
     // Check where we are in code and open / close some region if matched
+    #[inline]
     pub fn handle_region(&mut self, reader: &Reader) -> RegionReaction {
-        // If we are not in the global scope
         if let Some(region) = self.get_region() {
-            for interp_region in region.interp.iter() {
-                // The region that got matched based on current code lexing state
-                if let Some(mut begin_region) = self.match_region_by_begin(reader) {
-                    if begin_region.name == *interp_region.name {
-                        // Save the tokenize state here to preserve borrow rules
-                        let tokenize = begin_region.tokenize;
-                        // This region could reference other region
-                        // In this case we want to replace the interpolations
-                        // of the region with the target ones
-                        if let Some(reference_name) = &begin_region.references {
-                            // Try to fetch the region from hash map
-                            match self.region_map.get(reference_name) {
-                                // If success, then we want to do the replace
-                                Some(target_region) => {
-                                    begin_region.interp = target_region.interp.clone();
-                                }
-                                // If fail then it means that we have invalid reference name
-                                None => {
-                                    panic!("Could not find region with id '{}'", reference_name);
-                                }
-                            }
-                        }
-                        self.region_stack.push(begin_region);
-                        return RegionReaction::Begin(tokenize);
-                    }
+            if let Some(child_idx) = self.match_region_by_begin(reader, region) {
+                let candidate = &self.table.regions[child_idx];
+                if let Some(ref missing) = candidate.missing_reference {
+                    panic!("Could not find region with id '{}'", missing);
                 }
+                let tokenize = candidate.tokenize;
+                self.region_stack.push(child_idx);
+                return RegionReaction::Begin(tokenize);
             }
-            // Let's check if we can close current region
-            if let Some(end_region) = self.match_region_by_end(reader) {
-                if end_region.name == region.name {
-                    // Save the tokenize state here to preserve borrow rules
-                    let tokenize = end_region.tokenize;
-                    self.region_stack.pop();
-                    return RegionReaction::End(tokenize);
-                }
+
+            if self.match_region_by_end(reader, region) {
+                let tokenize = region.tokenize;
+                self.region_stack.pop();
+                return RegionReaction::End(tokenize);
             }
         }
         RegionReaction::Pass
     }
 
-    // Matches region by some getter callback
     #[inline]
-    fn match_region_by(
-        &self,
-        reader: &Reader,
-        cb: impl Fn(&Region) -> &String,
-        candidates: &[Region],
-        read_mode: ReadMode,
-    ) -> Option<Region> {
-        // Closure that checks if for each given Region is there any that matches current history state
-        let predicate = |candidate: &Region| match reader
-            .get_history_or_future(cb(candidate).len(), &read_mode)
-        {
-            Some(code_chunk) => &code_chunk == cb(candidate),
-            None => false,
-        };
-        self.get_region_by(predicate, candidates)
-    }
-
-    #[inline]
-    fn match_region_by_begin(&self, reader: &Reader) -> Option<Region> {
-        let region = self.get_region().unwrap();
-        self.match_region_by(
-            reader,
-            |candidate: &Region| &candidate.begin,
-            &region.interp,
-            ReadMode::Future,
-        )
-    }
-
-    #[inline]
-    fn match_region_by_end(&self, reader: &Reader) -> Option<Region> {
-        let region = self.get_region().unwrap();
-        if !region.global {
-            self.match_region_by(
-                reader,
-                |candidate: &Region| &candidate.end,
-                std::slice::from_ref(region),
-                ReadMode::History,
-            )
-        } else {
-            None
+    fn match_region_by_begin(&self, reader: &Reader, region: &CompiledRegion) -> Option<usize> {
+        if region.interp.is_empty() {
+            return None;
         }
-    }
-
-    // Target region is a region on which we want to search the interpolations
-    #[inline]
-    fn get_region_by(&self, cb: impl Fn(&Region) -> bool, candidates: &[Region]) -> Option<Region> {
-        for region in candidates.iter() {
-            if cb(region) {
-                return Some(region.clone());
+        let cur_byte = reader.current_byte();
+        if !region.interp_first_bytes[cur_byte as usize] && !region.has_empty_begin_interp {
+            return None;
+        }
+        for &child_idx in &region.interp {
+            let candidate = &self.table.regions[child_idx];
+            if reader.starts_with(&candidate.begin) {
+                return Some(child_idx);
             }
         }
         None
+    }
+
+    #[inline]
+    fn match_region_by_end(&self, reader: &Reader, region: &CompiledRegion) -> bool {
+        if region.global {
+            return false;
+        }
+        if let Some(last_byte) = region.end_last_byte {
+            if reader.current_last_byte() != last_byte {
+                return false;
+            }
+        }
+        reader.ends_with(&region.end)
     }
 }
 
 #[cfg(test)]
 mod test {
     use super::Reader;
-    use super::{RegionHandler, RegionReaction};
+    use super::{CompiledRegionTable, RegionHandler, RegionReaction};
     use crate::compiling_rules::Region;
     use crate::reg;
 
@@ -163,10 +222,8 @@ mod test {
             begin: "begin",
             end: "end"
         })];
-        let mut rh = RegionHandler {
-            region_stack: vec![region.clone()],
-            region_map: region.generate_region_map(),
-        };
+        let table = CompiledRegionTable::new(&region);
+        let mut rh = RegionHandler::new(&table);
 
         let mut result = vec![];
         let mut is_escaped = false;
@@ -177,12 +234,14 @@ mod test {
                 continue;
             }
 
-            if let Some(begin) = rh.match_region_by_begin(&reader) {
-                rh.region_stack.push(begin.clone());
-                result.push((reader.get_index(), begin.begin));
+            let current = rh.get_region().unwrap();
+            if let Some(begin_idx) = rh.match_region_by_begin(&reader, current) {
+                rh.region_stack.push(begin_idx);
+                result.push((reader.get_index(), table.regions[begin_idx].begin.clone()));
             }
-            if let Some(end) = rh.match_region_by_end(&reader) {
-                result.push((reader.get_index(), end.end));
+            let current = rh.get_region().unwrap();
+            if rh.match_region_by_end(&reader, current) {
+                result.push((reader.get_index(), current.end.clone()));
             }
             // Handle the escape key
             is_escaped = !is_escaped && letter == '\\';
@@ -204,11 +263,9 @@ mod test {
                 end: "}"
             })
         ])];
+        let table = CompiledRegionTable::new(&region);
         let mut reader = Reader::new(&code);
-        let mut rh = RegionHandler {
-            region_stack: vec![region.clone()],
-            region_map: region.generate_region_map(),
-        };
+        let mut rh = RegionHandler::new(&table);
         let mut result = vec![];
         let mut is_escaped = false;
         // Simulate matching regions
