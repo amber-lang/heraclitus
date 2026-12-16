@@ -622,8 +622,8 @@ mod test {
 
     #[test]
     fn test_lexer_utf8_symbols_compounds_and_regions() {
-        let symbols = vec!['§', '(', ')'];
-        let compounds = vec![('—', '—'), ('=', '=')];
+        let symbols = vec!['§', '(', ')', '+'];
+        let compounds = vec![('—', '—'), ('=', '='), ('+', 'é')];
         let regions = reg![reg!(quote as "Guillemet" => {
             begin: "«",
             end: "»"
@@ -631,7 +631,7 @@ mod test {
         let rules = Rules::new(symbols, compounds, regions);
         let lexer = super::Lexer::new(rules);
 
-        let tokens = lexer.tokenize("é§(a == b —— «héllo»)").unwrap();
+        let tokens = lexer.tokenize("é§(a == b —— +é «héllo»)").unwrap();
         let actual: Vec<(&str, (usize, usize), usize)> = tokens
             .iter()
             .map(|t| (t.word.as_str(), t.pos, t.start))
@@ -646,10 +646,21 @@ mod test {
                 ("==", (1, 6), 5),
                 ("b", (1, 9), 8),
                 ("——", (1, 11), 10),
-                ("«héllo»", (1, 14), 13),
-                (")", (1, 21), 20),
+                ("+é", (1, 14), 13),
+                ("«héllo»", (1, 17), 16),
+                (")", (1, 24), 23),
             ]
         );
+    }
+
+    #[test]
+    fn test_lexer_non_global_root_trailing_input_does_not_panic() {
+        let root = Region::new("root", "Root", "«", "»", vec![], None);
+        let lexer = super::Lexer::new(Rules::new(vec![], vec![], root));
+
+        let (kind, info) = lexer.tokenize("»x").unwrap_err();
+        assert!(matches!(kind, super::LexerErrorType::Unclosed));
+        assert_eq!(info.data.as_deref(), Some("Root"));
     }
 
     #[test]

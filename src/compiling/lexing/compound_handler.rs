@@ -24,8 +24,10 @@ impl CompiledCompounds {
         for &(left, right) in word_pairs {
             let l = left as u32;
             let r = right as u32;
-            if l < 128 && r < 128 {
+            if l < 128 {
                 ascii_left_mask |= 1u128 << l;
+            }
+            if l < 128 && r < 128 {
                 ascii_table[l as usize] |= 1u128 << r;
             } else {
                 non_ascii.push((left, right));

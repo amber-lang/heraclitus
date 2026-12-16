@@ -193,7 +193,7 @@ impl<'a> RegionHandler<'a> {
 
     #[inline]
     fn match_region_by_end(&self, reader: &Reader, region: &CompiledRegion) -> bool {
-        if region.global {
+        if region.global || self.region_stack.len() <= 1 {
             return false;
         }
         if let Some(last_byte) = region.end_last_byte {

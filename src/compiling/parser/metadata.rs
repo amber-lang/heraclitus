@@ -49,6 +49,10 @@ impl Metadata for DefaultMetadata {
         self.expr.get(index).map(Cow::Borrowed)
     }
 
+    fn get_current_token_cow(&self) -> Option<Cow<'_, Token>> {
+        self.expr.get(self.index).map(Cow::Borrowed)
+    }
+
     fn set_index(&mut self, index: usize) {
         self.index = index
     }
@@ -113,12 +117,60 @@ pub trait Metadata {
     }
     /// Borrow token under current index if supported, falling back to `get_current_token`
     fn get_current_token_cow(&self) -> Option<Cow<'_, Token>> {
-        let index = self.get_index();
-        self.get_token_cow_at(index)
+        self.get_current_token().map(Cow::Owned)
     }
     /// Change current index by given offset
     fn offset_index(&mut self, offset: isize) {
         let index = self.get_index();
         self.set_index((index as isize + offset) as usize);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::{DefaultMetadata, Metadata};
+    use crate::compiling::{token, Token};
+
+    struct LowercasingMetadata(DefaultMetadata);
+
+    impl Metadata for LowercasingMetadata {
+        fn get_token_at(&self, index: usize) -> Option<Token> {
+            self.0.get_token_at(index)
+        }
+        fn get_index(&self) -> usize {
+            self.0.get_index()
+        }
+        fn set_index(&mut self, index: usize) {
+            self.0.set_index(index)
+        }
+        fn get_debug(&mut self) -> Option<usize> {
+            self.0.get_debug()
+        }
+        fn set_debug(&mut self, indent: usize) {
+            self.0.set_debug(indent)
+        }
+        fn get_path(&self) -> Option<&str> {
+            self.0.get_path()
+        }
+        fn get_code(&self) -> &str {
+            self.0.get_code()
+        }
+        fn get_current_token(&self) -> Option<Token> {
+            self.0.get_current_token().map(|mut tok| {
+                tok.word = tok.word.to_lowercase();
+                tok
+            })
+        }
+    }
+
+    #[test]
+    fn get_current_token_override_is_respected_by_matchers() {
+        let tokens = vec![Token {
+            word: "LET".to_string(),
+            pos: (1, 1),
+            start: 0,
+        }];
+        let mut meta = LowercasingMetadata(DefaultMetadata::new(tokens, "LET"));
+        assert_eq!(token(&mut meta, "let").unwrap(), "let");
     }
 }
