@@ -16,13 +16,18 @@ use super::{ Metadata, SyntaxModule };
 /// # }
 /// ```
 pub fn token<T: AsRef<str>>(meta: &mut impl Metadata, text: T) -> Result<String, Failure> {
-    match meta.get_current_token() {
-        Some(token) => if token.word == text.as_ref() {
-            meta.increment_index();
-            Ok(token.word)
-        } else { Err(Failure::Quiet(PositionInfo::from_token(meta, Some(token)))) }
-        None => Err(Failure::Quiet(PositionInfo::at_eof(meta)))
-    }
+    let word = match meta.get_current_token_cow() {
+        Some(token) if token.word == text.as_ref() => token.into_owned().word,
+        Some(token) => {
+            return Err(Failure::Quiet(PositionInfo::from_token_ref(
+                meta,
+                Some(&token),
+            )))
+        }
+        None => return Err(Failure::Quiet(PositionInfo::at_eof(meta))),
+    };
+    meta.increment_index();
+    Ok(word)
 }
 
 /// Matches one token by defined function
@@ -39,13 +44,18 @@ pub fn token<T: AsRef<str>>(meta: &mut impl Metadata, text: T) -> Result<String,
 /// # }
 /// ```
 pub fn token_by(meta: &mut impl Metadata, cb: impl Fn(&String) -> bool) -> Result<String, Failure> {
-    match meta.get_current_token() {
-        Some(token) => if cb(&token.word) {
-            meta.increment_index();
-            Ok(token.word)
-        } else { Err(Failure::Quiet(PositionInfo::from_token(meta, Some(token)))) }
-        None => Err(Failure::Quiet(PositionInfo::at_eof(meta)))
-    }
+    let word = match meta.get_current_token_cow() {
+        Some(token) if cb(&token.word) => token.into_owned().word,
+        Some(token) => {
+            return Err(Failure::Quiet(PositionInfo::from_token_ref(
+                meta,
+                Some(&token),
+            )))
+        }
+        None => return Err(Failure::Quiet(PositionInfo::at_eof(meta))),
+    };
+    meta.increment_index();
+    Ok(word)
 }
 
 /// Parses syntax module
@@ -118,10 +128,10 @@ pub fn indent(meta: &mut impl Metadata) -> Result<usize, Failure> {
 /// ```
 pub fn indent_with(meta: &mut impl Metadata, size: usize) -> Result<std::cmp::Ordering, Failure> {
     let index = meta.get_index();
-    let fun = |word: &String| word.starts_with('\n') && word.get(1..).unwrap().chars().all(|letter| letter == ' ');
+    let fun = |word: &String| word.starts_with('\n') && word.get(1..).unwrap().bytes().all(|b| b == b' ');
     match token_by(meta, fun) {
         Ok(word) => {
-            let spaces = word.chars().count() - 1;
+            let spaces = word.len() - 1;
             Ok(spaces.cmp(&size))
         }
         Err(details) => {

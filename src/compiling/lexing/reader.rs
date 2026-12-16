@@ -1,26 +1,26 @@
 const BEGINNING: (usize, usize) = (0, 1);
 
-pub enum ReadMode {
-    History,
-    Future
-}
-
-pub struct Reader {
-    pub code: String,
+pub struct Reader<'a> {
+    pub code: &'a str,
     pub row: usize,
     pub col: usize,
     pub index: usize,
-    pub new_line: bool
+    byte_index: usize,
+    next_byte_index: usize,
+    pub new_line: bool,
 }
 
-impl Reader {
-    pub fn new(code: &str) -> Self {
+impl<'a> Reader<'a> {
+    #[inline]
+    pub fn new(code: &'a str) -> Self {
         Reader {
-            code: code.to_string(),
+            code,
             row: BEGINNING.0,
             col: BEGINNING.1,
             index: 0,
-            new_line: true
+            byte_index: 0,
+            next_byte_index: 0,
+            new_line: true,
         }
     }
 
@@ -35,19 +35,40 @@ impl Reader {
             self.row += 1;
             self.col = BEGINNING.1;
         }
-        match self.code.chars().nth(self.index) {
-            Some(letter) => {
-                self.new_line = letter == '\n';
-                Some(letter)
-            }
-            None => None
+        self.byte_index = self.next_byte_index;
+        let bytes = self.code.as_bytes();
+        if self.byte_index >= bytes.len() {
+            return None;
         }
+        let b = bytes[self.byte_index];
+        let letter = if b < 128 {
+            self.next_byte_index = self.byte_index + 1;
+            b as char
+        } else {
+            let ch = self.code[self.byte_index..].chars().next()?;
+            self.next_byte_index = self.byte_index + ch.len_utf8();
+            ch
+        };
+        self.new_line = letter == '\n';
+        Some(letter)
     }
 
-    /// Return current index of the string
+    /// Return current character index of the string
     #[inline]
     pub fn get_index(&self) -> usize {
         self.index
+    }
+
+    /// Return byte offset of the currently processed character
+    #[inline]
+    pub fn byte_index(&self) -> usize {
+        self.byte_index
+    }
+
+    /// Return byte offset immediately after the currently processed character
+    #[inline]
+    pub fn next_byte_index(&self) -> usize {
+        self.next_byte_index
     }
 
     /// Return current position in code
@@ -56,58 +77,83 @@ impl Reader {
         (self.row, self.col)
     }
 
-    /// Workaround for UTF-8 symbols
+    /// Return the first byte of the currently processed character
     #[inline]
-    fn get_slice(&self, begin: usize, end: usize) -> String {
-        self.code.chars().skip(begin).take(end - begin).collect::<String>()
+    pub fn current_byte(&self) -> u8 {
+        self.code.as_bytes()[self.byte_index]
     }
 
-    /// Get last n characters that were processed in correct order
-    /// This function includes currently processed character
+    /// Return the last byte of the currently processed character
     #[inline]
-    pub fn get_history(&self, n: usize) -> Option<String> {
-        let offset = self.index + 1;
-        // Handle arithmetic overflow
-        let begin = if offset >= n { offset - n } else { return None };
-        let end = offset;
-        Some(self.get_slice(begin, end))
+    pub fn current_last_byte(&self) -> u8 {
+        self.code.as_bytes()[self.next_byte_index - 1]
+    }
+
+    /// Slice the source string by byte range
+    #[inline]
+    pub fn slice(&self, start_byte: usize, end_byte: usize) -> &'a str {
+        &self.code[start_byte..end_byte]
+    }
+
+    /// Check whether the remaining source starting at the current character starts with `pat`
+    #[inline]
+    pub fn starts_with(&self, pat: &str) -> bool {
+        self.code.as_bytes()[self.byte_index..].starts_with(pat.as_bytes())
+    }
+
+    /// Check whether the consumed source up to and including the current character ends with `pat`
+    #[inline]
+    pub fn ends_with(&self, pat: &str) -> bool {
+        self.code.as_bytes()[..self.next_byte_index].ends_with(pat.as_bytes())
     }
 
     /// Show next character that is going to be consumed
     #[inline]
     pub fn peek(&self) -> Option<char> {
-        // Amount required to peek one item in the future
-        let one_forward = 2;
-        match self.get_future(one_forward) {
-            Some(value) => value.chars().nth(one_forward - 1),
-            None => None
+        let bytes = self.code.as_bytes();
+        let idx = self.next_byte_index;
+        if idx >= bytes.len() {
+            return None;
+        }
+        let b = bytes[idx];
+        if b < 128 {
+            Some(b as char)
+        } else {
+            self.code[idx..].chars().next()
         }
     }
 
-    /// Show next character that is going to be consumed depending on the mode
+    /// Get last n characters that were processed in correct order
+    /// This function includes currently processed character
+    #[cfg(test)]
     #[inline]
-    pub fn get_history_or_future(&self, n: usize, mode: &ReadMode) -> Option<String> {
-        match mode {
-            ReadMode::History => self.get_history(n),
-            ReadMode::Future => self.get_future(n)
+    pub fn get_history(&self, n: usize) -> Option<&'a str> {
+        if n == 0 {
+            return Some("");
         }
+        let consumed = &self.code[..self.next_byte_index];
+        let (start, _) = consumed.char_indices().rev().nth(n - 1)?;
+        Some(&consumed[start..])
     }
 
     /// Get next n characters that will be processed in correct order
     /// This function includes currently processed character
+    #[cfg(test)]
     #[inline]
-    pub fn get_future(&self, n: usize) -> Option<String> {
-        let begin = self.index;
-        // Handle arithmetic overflow
-        let end = if self.index + n <= self.code.len() { self.index + n } else { return None };
-        // Find the next UTF-8 character boundary for the beginning of the slice
-        Some(self.get_slice(begin, end))
+    pub fn get_future(&self, n: usize) -> Option<&'a str> {
+        if n == 0 {
+            return Some("");
+        }
+        let remaining = &self.code[self.byte_index..];
+        let (offset, ch) = remaining.char_indices().nth(n - 1)?;
+        Some(&remaining[..offset + ch.len_utf8()])
     }
 }
 
-impl Iterator for Reader {
+impl Iterator for Reader<'_> {
     type Item = char;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.next_letter()
     }
@@ -133,7 +179,7 @@ mod test {
         let mut reader = super::Reader::new(&code);
         let mut result = vec![];
         // Simulate lexing
-        while let Some(_) = reader.next() {
+        while reader.next().is_some() {
             let pos = reader.get_position();
             result.push(pos);
         }
@@ -152,7 +198,7 @@ mod test {
         let mut reader = super::Reader::new(&code);
         let mut result = vec![];
         // Simulate lexing
-        while let Some(_) = reader.next() {
+        while reader.next().is_some() {
             let pos = reader.get_index();
             result.push(pos);
         }
@@ -178,15 +224,32 @@ mod test {
         let mut result_history = vec![];
         let mut result_future = vec![];
         // Simulate lexing
-        while let Some(_) = reader.next() {
+        while reader.next().is_some() {
             if let Some(history) = reader.get_history(SIZE) {
-                result_history.push(history.clone());
+                result_history.push(history);
             }
             if let Some(future) = reader.get_future(SIZE) {
-                result_future.push(future.clone());
+                result_future.push(future);
             }
         }
         assert_eq!(expected, result_history);
         assert_eq!(expected, result_future);
+    }
+
+    #[test]
+    fn utf8_history_future_and_peek() {
+        let code = "aé🎉b";
+        let mut reader = super::Reader::new(code);
+        let mut chars = vec![];
+        let mut indices = vec![];
+        let mut peeks = vec![];
+        while let Some(ch) = reader.next() {
+            chars.push(ch);
+            indices.push(reader.get_index());
+            peeks.push(reader.peek());
+        }
+        assert_eq!(chars, vec!['a', 'é', '🎉', 'b']);
+        assert_eq!(indices, vec![0, 1, 2, 3]);
+        assert_eq!(peeks, vec![Some('é'), Some('🎉'), Some('b'), None]);
     }
 }

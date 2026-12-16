@@ -96,9 +96,19 @@ impl PositionInfo {
     /// This function gives you ability to store tokens
     /// and error once you finished parsing the entire expression
     pub fn from_token(meta: &impl Metadata, token_opt: Option<Token>) -> Self {
+        Self::from_token_ref(meta, token_opt.as_ref())
+    }
+
+    /// Create an error at position of a borrowed token without cloning it
+    pub fn from_token_ref(meta: &impl Metadata, token_opt: Option<&Token>) -> Self {
         match token_opt {
-            Some(token) => PositionInfo::at_pos(meta.get_path(), token.pos, token.start, token.word.chars().count()),
-            None => PositionInfo::at_eof(meta)
+            Some(token) => PositionInfo::at_pos(
+                meta.get_path(),
+                token.pos,
+                token.start,
+                token.word.chars().count(),
+            ),
+            None => PositionInfo::at_eof(meta),
         }
     }
 
@@ -154,13 +164,30 @@ impl PositionInfo {
                 (row, col)
             }
             Position::EOF => {
-                // Add one to `row` because `enumerate()` counts from zero.
-                // Add one to `col` because `len()` counts from zero.
-                if let Some((row, line)) = code.lines().enumerate().last() {
-                    (row + 1, line.len() + 1)
-                } else {
-                    (0, 0)
+                if code.is_empty() {
+                    return (0, 0);
                 }
+                let bytes = code.as_bytes();
+                // Strip a single trailing line terminator (\n or \r\n) to match str::lines()
+                let trimmed = if bytes.last() == Some(&b'\n') {
+                    let without_lf = &bytes[..bytes.len() - 1];
+                    if without_lf.last() == Some(&b'\r') {
+                        &without_lf[..without_lf.len() - 1]
+                    } else {
+                        without_lf
+                    }
+                } else {
+                    bytes
+                };
+                let row = trimmed
+                    .iter()
+                    .fold(1usize, |acc, &b| acc + usize::from(b == b'\n'));
+                let last_line_start = trimmed
+                    .iter()
+                    .rposition(|&b| b == b'\n')
+                    .map_or(0, |i| i + 1);
+                let last_line_len = trimmed.len() - last_line_start;
+                (row, last_line_len + 1)
             }
         }
     }
@@ -197,5 +224,38 @@ mod test {
         assert_eq!(pos.start, 0);
         assert_eq!(pos.len, 12);
         assert_eq!(pos.get_pos_by_code("begin to end"), (1, 1));
+    }
+
+    #[test]
+    fn test_eof_position_matches_lines() {
+        let eof = PositionInfo {
+            path: None,
+            position: Position::EOF,
+            start: 0,
+            len: 0,
+            data: None,
+        };
+        let cases = [
+            "",
+            "\n",
+            "\r\n",
+            "abc",
+            "abc\n",
+            "abc\r\n",
+            "a\nb",
+            "a\nb\n",
+            "a\r\nb\r\n",
+            "a\r\n\r\n",
+            "a\nb\r",
+            "zażółć\ngęślą\njaźń",
+        ];
+        for code in cases {
+            let expected = code
+                .lines()
+                .enumerate()
+                .last()
+                .map_or((0, 0), |(row, line)| (row + 1, line.len() + 1));
+            assert_eq!(eof.get_pos_by_code(code), expected, "code={code:?}");
+        }
     }
 }
