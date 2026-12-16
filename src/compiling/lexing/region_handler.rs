@@ -116,16 +116,32 @@ impl CompiledRegionTable {
     }
 }
 
+pub(super) struct OpenRegion<'a> {
+    pub name: &'a str,
+    pub position: (usize, usize),
+    pub start: usize,
+}
+
+struct StackEntry {
+    region_idx: usize,
+    position: (usize, usize),
+    start: usize,
+}
+
 pub struct RegionHandler<'a> {
     table: &'a CompiledRegionTable,
-    region_stack: Vec<usize>,
+    region_stack: Vec<StackEntry>,
 }
 
 impl<'a> RegionHandler<'a> {
     #[inline]
     pub fn new(table: &'a CompiledRegionTable) -> Self {
         let mut region_stack = Vec::with_capacity(8);
-        region_stack.push(0);
+        region_stack.push(StackEntry {
+            region_idx: 0,
+            position: (1, 1),
+            start: 0,
+        });
         RegionHandler {
             table,
             region_stack,
@@ -134,20 +150,33 @@ impl<'a> RegionHandler<'a> {
 
     #[inline]
     pub fn get_region(&self) -> Option<&'a CompiledRegion> {
-        self.region_stack.last().map(|&idx| &self.table.regions[idx])
+        self.region_stack
+            .last()
+            .map(|entry| &self.table.regions[entry.region_idx])
     }
 
-    // Error if after code lexing
-    // some region was left unclosed
     #[inline]
-    pub fn is_region_closed(&self, reader: &Reader) -> Result<(), ((usize, usize), usize, &'a str)> {
-        if let Some(region) = self.get_region() {
-            if !region.allow_unclosed_region {
-                let pos = reader.get_position();
-                return Err((pos, reader.get_index(), region.name.as_str()));
-            }
+    pub fn into_unclosed_region(mut self) -> Option<OpenRegion<'a>> {
+        let top = self.region_stack.pop()?;
+        let region = &self.table.regions[top.region_idx];
+        if region.allow_unclosed_region {
+            None
+        } else {
+            Some(OpenRegion {
+                name: region.name.as_str(),
+                position: top.position,
+                start: top.start,
+            })
         }
-        Ok(())
+    }
+
+    #[inline]
+    fn push_region(&mut self, region_idx: usize, reader: &Reader) {
+        self.region_stack.push(StackEntry {
+            region_idx,
+            position: reader.get_position(),
+            start: reader.get_index(),
+        });
     }
 
     // Check where we are in code and open / close some region if matched
@@ -160,7 +189,7 @@ impl<'a> RegionHandler<'a> {
                     panic!("Could not find region with id '{}'", missing);
                 }
                 let tokenize = candidate.tokenize;
-                self.region_stack.push(child_idx);
+                self.push_region(child_idx, reader);
                 return RegionReaction::Begin(tokenize);
             }
 
@@ -236,7 +265,7 @@ mod test {
 
             let current = rh.get_region().unwrap();
             if let Some(begin_idx) = rh.match_region_by_begin(&reader, current) {
-                rh.region_stack.push(begin_idx);
+                rh.push_region(begin_idx, &reader);
                 result.push((reader.get_index(), table.regions[begin_idx].begin.clone()));
             }
             let current = rh.get_region().unwrap();
