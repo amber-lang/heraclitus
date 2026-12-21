@@ -190,13 +190,19 @@ impl Message {
     pub(crate) fn get_snippet(code: &str, position: &PositionInfo) -> Option<Box<Snippet>> {
         let (row, _) = position.get_pos_by_file_or_code(code);
         let index = row.checked_sub(1)?;
-        let lines = code.lines().map(str::trim_end).collect::<Vec<&str>>();
+        let mut lines = code.lines().map(str::trim_end);
+        let before = match index.checked_sub(1) {
+            Some(prev) => lines.nth(prev).map(str::to_string),
+            None => None,
+        };
+        let current = lines.next()?.to_string();
+        let after = lines.next().map(str::to_string);
 
         Some(Box::new(Snippet {
             line: row,
-            before: index.checked_sub(1).and_then(|i| lines.get(i).map(|v| v.to_string())),
-            current: lines.get(index)?.to_string(),
-            after: lines.get(index + 1).map(|v| v.to_string())
+            before,
+            current,
+            after,
         }))
     }
 }
