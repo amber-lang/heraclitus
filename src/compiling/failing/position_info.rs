@@ -186,7 +186,9 @@ impl PositionInfo {
                     .iter()
                     .rposition(|&b| b == b'\n')
                     .map_or(0, |i| i + 1);
-                let last_line_len = trimmed.len() - last_line_start;
+                // Line terminators are ASCII, so both offsets are UTF-8 boundaries.
+                // The lexer counts columns in characters, not bytes.
+                let last_line_len = code[last_line_start..trimmed.len()].chars().count();
                 (row, last_line_len + 1)
             }
         }
@@ -195,7 +197,7 @@ impl PositionInfo {
 
 #[cfg(test)]
 mod test {
-    use crate::prelude::DefaultMetadata;
+    use crate::prelude::{lexer::Lexer, DefaultMetadata, Region, Rules};
     use super::*;
 
     #[test]
@@ -227,6 +229,18 @@ mod test {
     }
 
     #[test]
+    fn test_eof_column_matches_lexer_after_unicode() {
+        let code = "zażółć gęślą jaźń";
+        let lexer = Lexer::new(Rules::new(vec!['!'], vec![], Region::new_global(vec![])));
+        let tokens = lexer.tokenize(&format!("{code}!")).unwrap();
+        let next = tokens.last().unwrap();
+        assert_eq!(next.pos, (1, 18));
+
+        let eof = PositionInfo::at_eof(&DefaultMetadata::new(vec![], code));
+        assert_eq!(eof.get_pos_by_code(code), next.pos);
+    }
+
+    #[test]
     fn test_eof_position_matches_lines() {
         let eof = PositionInfo {
             path: None,
@@ -248,13 +262,14 @@ mod test {
             "a\r\n\r\n",
             "a\nb\r",
             "zażółć\ngęślą\njaźń",
+            "a\r\n😀\r\n",
         ];
         for code in cases {
             let expected = code
                 .lines()
                 .enumerate()
                 .last()
-                .map_or((0, 0), |(row, line)| (row + 1, line.len() + 1));
+                .map_or((0, 0), |(row, line)| (row + 1, line.chars().count() + 1));
             assert_eq!(eof.get_pos_by_code(code), expected, "code={code:?}");
         }
     }
