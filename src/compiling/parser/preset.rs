@@ -6,7 +6,7 @@ use super::Metadata;
 fn is_integer_word(word: &str, extend: &[char]) -> bool {
     let word = word.strip_prefix('-').unwrap_or(word);
     word.chars()
-        .all(|letter| letter.is_numeric() || extend.contains(&letter))
+        .all(|letter| letter.is_ascii_digit() || extend.contains(&letter))
 }
 
 #[inline]
@@ -21,7 +21,7 @@ fn is_float_word(word: &str, extend: &[char]) -> bool {
             is_frac = true;
             continue;
         }
-        if !(letter.is_numeric() || extend.contains(&letter)) {
+        if !(letter.is_ascii_digit() || extend.contains(&letter)) {
             return false;
         }
     }
@@ -112,7 +112,7 @@ pub fn alphanumeric(meta: &mut impl Metadata, extend: Vec<char>) -> Result<Strin
 
 /// Match numeric word
 ///
-/// Matches a token of which word is a string of digits.
+/// Matches a token of which word is a string of ASCII digits.
 /// If desired - one can extend this implementation with other chars.
 pub fn numeric(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Failure> {
     let word = match meta.get_current_token_cow() {
@@ -120,7 +120,7 @@ pub fn numeric(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Fa
             if token
                 .word
                 .chars()
-                .all(|letter| letter.is_numeric() || extend.contains(&letter)) =>
+                .all(|letter| letter.is_ascii_digit() || extend.contains(&letter)) =>
         {
             token.into_owned().word
         }
@@ -138,7 +138,7 @@ pub fn numeric(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Fa
 
 /// Match an integer
 ///
-/// Matches a positive or negative integer.
+/// Matches a positive or negative integer with ASCII digits.
 /// If desired - one can extend this implementation with other chars.
 pub fn integer(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Failure> {
     let word = match meta.get_current_token_cow() {
@@ -157,7 +157,7 @@ pub fn integer(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Fa
 
 /// Match a float
 ///
-/// Matches a number that contains a floating point (has a dot in decimal notation)
+/// Matches a decimal number with ASCII digits and an optional decimal point.
 /// If desired - one can extend this implementation with other chars.
 pub fn float(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Failure> {
     let word = match meta.get_current_token_cow() {
@@ -176,7 +176,7 @@ pub fn float(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Fail
 
 /// Match a number
 ///
-/// Matches a number that is an integer or float
+/// Matches an integer or float with ASCII digits.
 /// If desired - one can extend this implementation with other chars.
 pub fn number(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Failure> {
     let word = match meta.get_current_token_cow() {
@@ -195,4 +195,45 @@ pub fn number(meta: &mut impl Metadata, extend: Vec<char>) -> Result<String, Fai
     };
     meta.increment_index();
     Ok(word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compiling::{DefaultMetadata, Token};
+
+    fn input(word: &str) -> DefaultMetadata {
+        let token = Token {
+            word: word.to_string(),
+            pos: (1, 1),
+            start: 0,
+        };
+        DefaultMetadata::new(vec![token], word)
+    }
+
+    #[test]
+    fn numeric_presets_reject_non_ascii_digits() {
+        for word in ["½", "²", "٥", "1５"] {
+            let mut meta = input(word);
+            assert!(integer(&mut meta, vec![]).is_err());
+            assert!(numeric(&mut meta, vec![]).is_err());
+            assert!(number(&mut meta, vec![]).is_err());
+            assert_eq!(meta.get_index(), 0);
+        }
+    }
+
+    #[test]
+    fn numeric_presets_reject_non_ascii_fractional_digits() {
+        let mut meta = input("-1.٥");
+        assert!(float(&mut meta, vec![]).is_err());
+        assert!(number(&mut meta, vec![]).is_err());
+        assert_eq!(meta.get_index(), 0);
+    }
+
+    #[test]
+    fn numeric_presets_still_allow_explicit_extensions() {
+        assert_eq!(numeric(&mut input("٥"), vec!['٥']).unwrap(), "٥");
+        assert_eq!(integer(&mut input("-٥"), vec!['٥']).unwrap(), "-٥");
+        assert_eq!(float(&mut input("1.٥"), vec!['٥']).unwrap(), "1.٥");
+    }
 }
